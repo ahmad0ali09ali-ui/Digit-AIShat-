@@ -8,7 +8,7 @@
         android:allowBackup="true"
         android:label="DigitAI Chat"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/AppTheme">
 
         <activity
             android:name=".MainActivity"
