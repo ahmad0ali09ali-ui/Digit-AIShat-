@@ -23,13 +23,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * 4-Section Model Selector Dialog:
- * 1. Starred / Favorite Models
- * 2. Providers (with Active/Inactive badges & expandable lists)
- * 3. Standalone Single Models
- * 4. Add New Provider / Single Model button
- */
 public class ModelSelectorDialog {
 
     public interface OnModelActionListener {
@@ -171,7 +164,16 @@ public class ModelSelectorDialog {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         btnParams.setMargins(0, 32, 0, 12);
         addBtn.setLayoutParams(btnParams);
-          private View createModelRow(AiModelItem item, boolean inStarredSection, AlertDialog parentDialog) {
+
+        addBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            showAddProviderOrModelChoice();
+        });
+        root.addView(addBtn);
+
+        dialog.show();
+    }
+    private View createModelRow(AiModelItem item, boolean inStarredSection, AlertDialog parentDialog) {
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -265,7 +267,7 @@ public class ModelSelectorDialog {
         nameEt.setHint("اسم المزود (مثلاً: HuggingFace أو OpenRouter)");
 
         EditText urlEt = new EditText(context);
-        urlEt.setHint("رابط الـ API (مثل: huggingface.co)");
+        urlEt.setHint("رابط الـ API (مثل: " + "https" + "://router.huggingface.co/v1)");
 
         EditText keyEt = new EditText(context);
         keyEt.setHint("مفتاح API Key");
@@ -350,13 +352,3 @@ public class ModelSelectorDialog {
         parent.addView(tv);
     }
 }
-
-
-        addBtn.setOnClickListener(v -> {
-            dialog.dismiss();
-            showAddProviderOrModelChoice();
-        });
-        root.addView(addBtn);
-
-        dialog.show();
-    }
