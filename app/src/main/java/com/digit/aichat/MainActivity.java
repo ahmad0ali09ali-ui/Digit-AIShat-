@@ -171,7 +171,8 @@ public class MainActivity extends Activity {
         chip.setOnClickListener(v -> onClick.run());
         parent.addView(chip);
     }
-    private void openModelSelector() {
+
+        private void openModelSelector() {
         new ModelSelectorDialog(this, storage, liveModels, new ModelSelectorDialog.OnModelActionListener() {
             @Override
             public void onModelSelected(AiModelItem model) {
@@ -181,6 +182,213 @@ public class MainActivity extends Activity {
                 }
                 updateModelSpinnerDisplay();
             }
+
+            @Override
+            public void onProvidersUpdated() {
+                refreshLiveModelsSilently();
+            }
+        }).show();
+    }
+
+    private void refreshLiveModelsSilently() {
+        apiService.fetchAllModels((models, summary) -> {
+            liveModels.clear();
+            liveModels.addAll(models);
+            updateModelSpinnerDisplay();
+        });
+    }
+
+    private void updateModelSpinnerDisplay() {
+        String raw = storage.getSelectedModelRaw();
+        String label = raw.contains(":") ? raw.substring(raw.indexOf(':') + 1) : raw;
+
+        for (AiModelItem item : liveModels) {
+            if (item.rawId.equals(raw)) {
+                label = item.group + " · " + item.label;
+                break;
+            }
+        }
+        for (AiModelItem item : storage.getSingleModels()) {
+            if (item.rawId.equals(raw)) {
+                label = "🔹 " + item.label;
+                break;
+            }
+        }
+
+        List<String> singleDisplay = Collections.singletonList(label);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, singleDisplay) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(Color.parseColor("#FFD54F"));
+                tv.setTextSize(12.5f);
+                tv.setSingleLine(true);
+                return tv;
+            }
+        };
+        modelSpinner.setAdapter(adapter);
+        MarkdownRenderer.applyDynamicWatermark(chatScroll, raw);
+    }
+
+    private void initChats() {
+        savedChats.clear();
+        savedChats.addAll(storage.loadAllChats());
+        String activeId = storage.getActiveChatId();
+
+        for (ChatSession s : savedChats) {
+            if (s.id.equals(activeId)) {
+                currentChat = s;
+                break;
+            }
+        }
+        if (currentChat == null) {
+            if (!savedChats.isEmpty()) {
+                currentChat = savedChats.get(0);
+            } else {
+                startNewConversation();
+                return;
+            }
+        }
+        if (currentChat.selectedModelRaw != null && !currentChat.selectedModelRaw.isEmpty()) {
+            storage.setSelectedModelRaw(currentChat.selectedModelRaw);
+        }
+        renderFullConversation();
+    }
+
+        private void startNewConversation() {
+        conversationId++;
+        isGenerating = false;
+        sendButton.setEnabled(true);
+        ChatSession session = new ChatSession(UUID.randomUUID().toString());
+        session.updatedAt = System.currentTimeMillis();
+        session.selectedModelRaw = storage.getSelectedModelRaw();
+        savedChats.add(0, session);
+        currentChat = session;
+        clearAttachment();
+        storage.persistAllChats(savedChats, currentChat.id);
+        renderFullConversation();
+    }
+
+    private void renderFullConversation() {
+        chatContainer.removeAllViews();
+        if (currentChat == null) return;
+        for (ChatMessage msg : currentChat.messages) {
+            if ("system".equals(msg.role)) continue;
+            if ("user".equals(msg.role)) {
+                addUserNeonBox(msg.content);
+            } else {
+                addAssistantNeonBox(msg);
+            }
+        }
+        scrollToBottom();
+    }
+
+    private void sendMessage() {
+        if (isGenerating) return;
+        String prompt = messageInput.getText().toString().trim();
+        if (prompt.isEmpty() && pendingAttachment == null) return;
+
+        String mediaB64 = null;
+        String mediaMime = null;
+        String attachedLabel = "";
+        StringBuilder fullPrompt = new StringBuilder(prompt);
+
+        if (pendingAttachment != null) {
+            attachedLabel = pendingAttachment.fileName;
+            if (pendingAttachment.isImage) {
+                mediaB64 = pendingAttachment.base64Data;
+                mediaMime = pendingAttachment.mimeType;
+                String currentRaw = storage.getSelectedModelRaw();
+                if (!currentRaw.contains("robotics-er-2")) {
+                    String roboticsRaw = "gemini:" + AppConfig.GEMINI_VISION_DEFAULT;
+                    storage.setSelectedModelRaw(roboticsRaw);
+                    currentChat.selectedModelRaw = roboticsRaw;
+                    updateModelSpinnerDisplay();
+                    Toast.makeText(this, "👁️ تم التوجيه البصري التلقائي إلى Gemini Robotics ER 2", Toast.LENGTH_SHORT).show();
+                }
+            } else if (!pendingAttachment.extractedText.isEmpty()) {
+                fullPrompt.append("\n\nمحتوى الملف المرفق (").append(attachedLabel).append("):\n")
+                        .append(pendingAttachment.extractedText);
+            }
+        }
+
+        String finalPrompt = fullPrompt.toString().trim();
+        if (finalPrompt.isEmpty()) finalPrompt = "قم بتحليل هذا المرفق بالتفصيل باللغة العربية.";
+
+        String displayPrompt = (mediaB64 == null) ? finalPrompt : finalPrompt + "\n[مرفق: " + attachedLabel + "]";
+        if (currentChat.title.isEmpty()) {
+            String clean = displayPrompt.replace('\n', ' ');
+            currentChat.title = clean.length() > 32 ? clean.substring(0, 32) + "..." : clean;
+        }
+
+        String activeModelRaw = storage.getSelectedModelRaw();
+        String systemPrompt = (mediaB64 != null || activeModelRaw.contains("robotics-er-2"))
+                ? AppConfig.ROBOTICS_VISION_SYSTEM_PROMPT
+                : AppConfig.DEFAULT_SYSTEM_PROMPT;
+
+        ChatMessage userMsg = new ChatMessage("user", displayPrompt, "user");
+        currentChat.messages.add(userMsg);
+        addUserNeonBox(displayPrompt);
+
+        ChatMessage assistantMsg = new ChatMessage("assistant", "✨ جاري التفكير وصياغة الإجابة ● ● ●", activeModelRaw);
+        currentChat.messages.add(assistantMsg);
+        LinearLayout contentHolder = addAssistantNeonBox(assistantMsg);
+
+        messageInput.setText("");
+        clearAttachment();
+        isGenerating = true;
+        sendButton.setEnabled(false);
+        scrollToBottom();
+
+        int reqId = conversationId;
+        List<ChatMessage> historySnapshot = new ArrayList<>(currentChat.messages.subList(0, currentChat.messages.size() - 1));
+
+        apiService.sendMessageStream(activeModelRaw, historySnapshot, systemPrompt, mediaB64, mediaMime,
+                new AiApiService.StreamCallback() {
+                    @Override
+                    public void onChunk(String partialText) {
+                        if (reqId != conversationId) return;
+                        assistantMsg.content = partialText;
+                        contentHolder.removeAllViews();
+                        MarkdownRenderer.buildFormattedAssistantViews(MainActivity.this, contentHolder, partialText);
+                        scrollToBottom();
+                    }
+
+                    @Override
+                    public void onModelSwitched(String fallbackNotice) {
+                        if (reqId != conversationId) return;
+                        Toast.makeText(MainActivity.this, fallbackNotice, Toast.LENGTH_LONG).show();
+                    }
+
+                    @Override
+                    public void onComplete(String fullText) {
+                        if (reqId != conversationId) return;
+                        isGenerating = false;
+                        sendButton.setEnabled(true);
+                        assistantMsg.content = fullText.isEmpty() ? "لم يتم استلام رد من النموذج." : fullText;
+                        contentHolder.removeAllViews();
+                        MarkdownRenderer.buildFormattedAssistantViews(MainActivity.this, contentHolder, assistantMsg.content);
+                        currentChat.updatedAt = System.currentTimeMillis();
+                        storage.persistAllChats(savedChats, currentChat.id);
+                        setControlsHidden(true);
+                        scrollToBottom();
+                    }
+
+                    @Override
+                    public void onError(String errorMessage) {
+                        if (reqId != conversationId) return;
+                        isGenerating = false;
+                        sendButton.setEnabled(true);
+                        assistantMsg.content = "⚠️ خطأ: " + errorMessage;
+                        contentHolder.removeAllViews();
+                        MarkdownRenderer.buildFormattedAssistantViews(MainActivity.this, contentHolder, assistantMsg.content);
+                        currentChat.updatedAt = System.currentTimeMillis();
+                        storage.persistAllChats(savedChats, currentChat.id);
+                        scrollToBottom();
+                    }
+                });
+    }
+
     private void addUserNeonBox(String text) {
         LinearLayout qBox = new LinearLayout(this);
         qBox.setOrientation(LinearLayout.HORIZONTAL);
@@ -401,7 +609,8 @@ public class MainActivity extends Activity {
         styleDarkDialog(dialog);
         dialog.show();
     }
-    private void showChatOptionsDialog(ChatSession session) {
+
+        private void showChatOptionsDialog(ChatSession session) {
         String title = (session.title == null || session.title.isEmpty()) ? "محادثة محفوظة" : session.title;
         String[] options = {"📖 فتح المحادثة", "✏️ تغيير الاسم", "🗑️ حذف"};
 
@@ -518,211 +727,3 @@ public class MainActivity extends Activity {
         });
     }
 }
-
-            @Override
-            public void onProvidersUpdated() {
-                refreshLiveModelsSilently();
-            }
-        }).show();
-    }
-
-    private void refreshLiveModelsSilently() {
-        apiService.fetchAllModels((models, summary) -> {
-            liveModels.clear();
-            liveModels.addAll(models);
-            updateModelSpinnerDisplay();
-        });
-    }
-
-    private void updateModelSpinnerDisplay() {
-        String raw = storage.getSelectedModelRaw();
-        String label = raw.contains(":") ? raw.substring(raw.indexOf(':') + 1) : raw;
-
-        for (AiModelItem item : liveModels) {
-            if (item.rawId.equals(raw)) {
-                label = item.group + " · " + item.label;
-                break;
-            }
-        }
-        for (AiModelItem item : storage.getSingleModels()) {
-            if (item.rawId.equals(raw)) {
-                label = "🔹 " + item.label;
-                break;
-            }
-        }
-
-        List<String> singleDisplay = Collections.singletonList(label);
-        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, singleDisplay) {
-            @Override
-            public View getView(int position, View convertView, ViewGroup parent) {
-                TextView tv = (TextView) super.getView(position, convertView, parent);
-                tv.setTextColor(Color.parseColor("#FFD54F"));
-                tv.setTextSize(12.5f);
-                tv.setSingleLine(true);
-                return tv;
-            }
-        };
-        modelSpinner.setAdapter(adapter);
-        MarkdownRenderer.applyDynamicWatermark(chatScroll, raw);
-    }
-
-    // --- Chat Lifecycle & Streaming Messaging ---
-    private void initChats() {
-        savedChats.clear();
-        savedChats.addAll(storage.loadAllChats());
-        String activeId = storage.getActiveChatId();
-
-        for (ChatSession s : savedChats) {
-            if (s.id.equals(activeId)) {
-                currentChat = s;
-                break;
-            }
-        }
-        if (currentChat == null) {
-            if (!savedChats.isEmpty()) {
-                currentChat = savedChats.get(0);
-            } else {
-                startNewConversation();
-                return;
-            }
-        }
-        if (currentChat.selectedModelRaw != null && !currentChat.selectedModelRaw.isEmpty()) {
-            storage.setSelectedModelRaw(currentChat.selectedModelRaw);
-        }
-        renderFullConversation();
-    }
-
-    private void startNewConversation() {
-        conversationId++;
-        isGenerating = false;
-        sendButton.setEnabled(true);
-        ChatSession session = new ChatSession(UUID.randomUUID().toString());
-        session.updatedAt = System.currentTimeMillis();
-        session.selectedModelRaw = storage.getSelectedModelRaw();
-        savedChats.add(0, session);
-        currentChat = session;
-        clearAttachment();
-        storage.persistAllChats(savedChats, currentChat.id);
-        renderFullConversation();
-    }
-
-    private void renderFullConversation() {
-        chatContainer.removeAllViews();
-        if (currentChat == null) return;
-        for (ChatMessage msg : currentChat.messages) {
-            if ("system".equals(msg.role)) continue;
-            if ("user".equals(msg.role)) {
-                addUserNeonBox(msg.content);
-            } else {
-                addAssistantNeonBox(msg);
-            }
-        }
-        scrollToBottom();
-    }
-
-    private void sendMessage() {
-        if (isGenerating) return;
-        String prompt = messageInput.getText().toString().trim();
-        if (prompt.isEmpty() && pendingAttachment == null) return;
-
-        String mediaB64 = null;
-        String mediaMime = null;
-        String attachedLabel = "";
-        StringBuilder fullPrompt = new StringBuilder(prompt);
-
-        if (pendingAttachment != null) {
-            attachedLabel = pendingAttachment.fileName;
-            if (pendingAttachment.isImage) {
-                mediaB64 = pendingAttachment.base64Data;
-                mediaMime = pendingAttachment.mimeType;
-                String currentRaw = storage.getSelectedModelRaw();
-                if (!currentRaw.contains("robotics-er-2")) {
-                    String roboticsRaw = "gemini:" + AppConfig.GEMINI_VISION_DEFAULT;
-                    storage.setSelectedModelRaw(roboticsRaw);
-                    currentChat.selectedModelRaw = roboticsRaw;
-                    updateModelSpinnerDisplay();
-                    Toast.makeText(this, "👁️ تم التوجيه البصري التلقائي إلى Gemini Robotics ER 2", Toast.LENGTH_SHORT).show();
-                }
-            } else if (!pendingAttachment.extractedText.isEmpty()) {
-                fullPrompt.append("\n\nمحتوى الملف المرفق (").append(attachedLabel).append("):\n")
-                        .append(pendingAttachment.extractedText);
-            }
-        }
-
-        String finalPrompt = fullPrompt.toString().trim();
-        if (finalPrompt.isEmpty()) finalPrompt = "قم بتحليل هذا المرفق بالتفصيل باللغة العربية.";
-
-        String displayPrompt = (mediaB64 == null) ? finalPrompt : finalPrompt + "\n[مرفق: " + attachedLabel + "]";
-        if (currentChat.title.isEmpty()) {
-            String clean = displayPrompt.replace('\n', ' ');
-            currentChat.title = clean.length() > 32 ? clean.substring(0, 32) + "..." : clean;
-        }
-
-        String activeModelRaw = storage.getSelectedModelRaw();
-        String systemPrompt = (mediaB64 != null || activeModelRaw.contains("robotics-er-2"))
-                ? AppConfig.ROBOTICS_VISION_SYSTEM_PROMPT
-                : AppConfig.DEFAULT_SYSTEM_PROMPT;
-
-        ChatMessage userMsg = new ChatMessage("user", displayPrompt, "user");
-        currentChat.messages.add(userMsg);
-        addUserNeonBox(displayPrompt);
-
-        ChatMessage assistantMsg = new ChatMessage("assistant", "✨ جاري التفكير وصياغة الإجابة ● ● ●", activeModelRaw);
-        currentChat.messages.add(assistantMsg);
-        LinearLayout contentHolder = addAssistantNeonBox(assistantMsg);
-
-        messageInput.setText("");
-        clearAttachment();
-        isGenerating = true;
-        sendButton.setEnabled(false);
-        scrollToBottom();
-
-        int reqId = conversationId;
-        List<ChatMessage> historySnapshot = new ArrayList<>(currentChat.messages.subList(0, currentChat.messages.size() - 1));
-
-        apiService.sendMessageStream(activeModelRaw, historySnapshot, systemPrompt, mediaB64, mediaMime,
-                new AiApiService.StreamCallback() {
-                    @Override
-                    public void onChunk(String partialText) {
-                        if (reqId != conversationId) return;
-                        assistantMsg.content = partialText;
-                        contentHolder.removeAllViews();
-                        MarkdownRenderer.buildFormattedAssistantViews(MainActivity.this, contentHolder, partialText);
-                        scrollToBottom();
-                    }
-
-                    @Override
-                    public void onModelSwitched(String fallbackNotice) {
-                        if (reqId != conversationId) return;
-                        Toast.makeText(MainActivity.this, fallbackNotice, Toast.LENGTH_LONG).show();
-                    }
-
-                    @Override
-                    public void onComplete(String fullText) {
-                        if (reqId != conversationId) return;
-                        isGenerating = false;
-                        sendButton.setEnabled(true);
-                        assistantMsg.content = fullText.isEmpty() ? "لم يتم استلام رد من النموذج." : fullText;
-                        contentHolder.removeAllViews();
-                        MarkdownRenderer.buildFormattedAssistantViews(MainActivity.this, contentHolder, assistantMsg.content);
-                        currentChat.updatedAt = System.currentTimeMillis();
-                        storage.persistAllChats(savedChats, currentChat.id);
-                        setControlsHidden(true);
-                        scrollToBottom();
-                    }
-
-                    @Override
-                    public void onError(String errorMessage) {
-                        if (reqId != conversationId) return;
-                        isGenerating = false;
-                        sendButton.setEnabled(true);
-                        assistantMsg.content = "⚠️ خطأ: " + errorMessage;
-                        contentHolder.removeAllViews();
-                        MarkdownRenderer.buildFormattedAssistantViews(MainActivity.this, contentHolder, assistantMsg.content);
-                        currentChat.updatedAt = System.currentTimeMillis();
-                        storage.persistAllChats(savedChats, currentChat.id);
-                        scrollToBottom();
-                    }
-                });
-    }
-
