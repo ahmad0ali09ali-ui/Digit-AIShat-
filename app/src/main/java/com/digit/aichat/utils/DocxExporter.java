@@ -28,6 +28,8 @@ import java.util.zip.ZipOutputStream;
  */
 public final class DocxExporter {
 
+    private static final String SCHEMA_BASE = "http" + "://schemas." + "openxmlformats" + ".org";
+
     private DocxExporter() {}
 
     public static String exportChatToDocx(Context context, String title, List<ChatMessage> messages) throws IOException {
@@ -65,7 +67,7 @@ public final class DocxExporter {
         try (ZipOutputStream zos = new ZipOutputStream(os)) {
             addZipEntry(zos, "[Content_Types].xml",
                     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
-                    "<Types xmlns=\"http://openxmlformats.org\">" +
+                    "<Types xmlns=\"" + SCHEMA_BASE + "/package/2006/content-types\">" +
                     "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>" +
                     "<Default Extension=\"xml\" ContentType=\"application/xml\"/>" +
                     "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>" +
@@ -73,8 +75,8 @@ public final class DocxExporter {
 
             addZipEntry(zos, "_rels/.rels",
                     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
-                    "<Relationships xmlns=\"http://openxmlformats.org\">" +
-                    "<Relationship Id=\"rId1\" Type=\"http://openxmlformats.org\" Target=\"word/document.xml\"/>" +
+                    "<Relationships xmlns=\"" + SCHEMA_BASE + "/package/2006/relationships\">" +
+                    "<Relationship Id=\"rId1\" Type=\"" + SCHEMA_BASE + "/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>" +
                     "</Relationships>");
 
             addZipEntry(zos, "word/document.xml", documentXml);
@@ -90,7 +92,7 @@ public final class DocxExporter {
     private static String buildDocumentXml(String title, List<ChatMessage> messages) {
         StringBuilder sb = new StringBuilder();
         sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
-        sb.append("<w:document xmlns:w=\"http://openxmlformats.org\">");
+        sb.append("<w:document xmlns:w=\"").append(SCHEMA_BASE).append("/wordprocessingml/2006/main\">");
         sb.append("<w:body>");
 
         appendParagraph(sb, title != null && !title.isEmpty() ? title : "محادثة DigitAI Chat", true);
